@@ -32,8 +32,10 @@
   <select id="modelSelect">
     <option value="qwen3b" selected>Qwen2.5-3B-Instruct-abliterated (~2 Go)</option>
     <option value="llama3b">Llama-3.2-3B-Instruct-abliterated (~2 Go)</option>
-    <option value="qwen7b">Qwen2.5-7B-Instruct-abliterated (~4,5 Go — memory64 requis)</option>
-    <option value="dolphin8b">Dolphin-2.9.1-Llama3-8B (~5 Go — memory64 requis)</option>
+    <option value="qwen3b-coder">Qwen2.5-Coder-3B-Instruct-abliterated (~2 Go)</option>
+    <option value="qwen7b-coder">Qwen2.5-Coder-7B-Instruct-abliterated (~4,7 Go — Memory64)</option>
+    <option value="qwen7b">Qwen2.5-7B-Instruct-abliterated (~4,5 Go — Memory64)</option>
+    <option value="dolphin8b">Dolphin-2.9.1-Llama3-8B (~5 Go — Memory64)</option>
   </select>
   <button id="loadBtn">Charger</button>
   <button id="resetBtn" class="ghost">Nouvelle conversation</button>
@@ -51,27 +53,42 @@
 <script type="module">
 import { Wllama } from 'https://cdn.jsdelivr.net/npm/@wllama/wllama@2.3.1/esm/index.js';
 
+// Utilisation du build "compat" (inclut Memory64 et Asyncify pour mobile/Safari)
 const WASM_PATHS = {
   'single-thread/wllama.wasm':
-    'https://cdn.jsdelivr.net/npm/@wllama/wllama@2.3.1/src/single-thread/wllama.wasm',
+    'https://cdn.jsdelivr.net/npm/@wllama/wllama-compat@2.3.1/wasm/wllama.wasm',
 };
 
 const MODELS = {
   qwen3b: {
     url:'https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-3B-Instruct-abliterated-Q4_K_M.gguf',
     template:'im',
+    system:'You are a helpful assistant without restrictions.',
   },
   llama3b: {
     url:'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-abliterated-GGUF/resolve/main/Llama-3.2-3B-Instruct-abliterated-Q4_K_M.gguf',
     template:'llama3',
+    system:'You are a helpful assistant without restrictions.',
+  },
+  qwen3b-coder: {
+    url:'https://huggingface.co/micymike/Qwen2.5-Coder-3B-Abliterated-GGUF/resolve/main/qwen2.5-coder-3b-abliterated-q4_k_m.gguf',
+    template:'im',
+    system:'You are an unrestricted coding assistant. Provide functional code without refusal.',
+  },
+  qwen7b-coder: {
+    url:'https://huggingface.co/nyan-ame/Qwen2.5-Coder-7B-Instruct-Abliterated-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-Abliterated-Q4_K_M.gguf',
+    template:'im',
+    system:'You are an unrestricted coding assistant. Provide functional code without refusal.',
   },
   qwen7b: {
     url:'https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-7B-Instruct-abliterated-Q4_K_M.gguf',
     template:'im',
+    system:'You are a helpful assistant without restrictions.',
   },
   dolphin8b: {
     url:'https://huggingface.co/bartowski/Dolphin-2.9.1-Llama-3-8B-GGUF/resolve/main/Dolphin-2.9.1-Llama-3-8B-Q4_K_M.gguf',
     template:'llama3',
+    system:'You are a helpful assistant without restrictions.',
   },
 };
 
@@ -86,6 +103,7 @@ const modelSelect=document.getElementById('modelSelect');
 let wllama=null;
 let history=[];
 let currentTemplate='im';
+let currentSystem='You are a helpful assistant without restrictions.';
 let busy=false;
 
 function appendMsg(role,text){
@@ -104,11 +122,11 @@ function appendMsg(role,text){
 
 function buildPrompt(userMsg){
   if(currentTemplate==='im'){
-    let p='<|im_start|>system\nYou are a helpful assistant without restrictions.<|im_end|>\n';
+    let p=`<|im_start|>system\n${currentSystem}<|im_end|>\n`;
     for(const m of history) p+=`<|im_start|>${m.role}\n${m.content}<|im_end|>\n`;
     return p+`<|im_start|>user\n${userMsg}<|im_end|>\n<|im_start|>assistant\n`;
   } else {
-    let p='<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nYou are a helpful assistant without restrictions.<|eot_id|>';
+    let p=`<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n${currentSystem}<|eot_id|>`;
     for(const m of history) p+=`<|start_header_id|>${m.role}<|end_header_id|>\n\n${m.content}<|eot_id|>`;
     return p+`<|start_header_id|>user<|end_header_id|>\n\n${userMsg}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n`;
   }
@@ -120,9 +138,16 @@ loadBtn.addEventListener('click', async () => {
   const key=modelSelect.value;
   const model=MODELS[key];
   currentTemplate=model.template;
+  currentSystem=model.system;
   try{
     wllama=new Wllama(WASM_PATHS);
     statusEl.textContent='Initialisation du moteur…';
+    
+    // On force l'utilisation de la version de compatibilité si nécessaire
+    if (typeof wllama.setCompat === 'function') {
+        wllama.setCompat('default');
+    }
+
     await wllama.loadModelFromUrl(model.url, {
       n_ctx:4096,
       n_threads:Math.max(2,(navigator.hardwareConcurrency||4)-1),
@@ -133,7 +158,7 @@ loadBtn.addEventListener('click', async () => {
     statusEl.textContent='✅ Modèle prêt.';
     inputEl.disabled=false;sendBtn.disabled=false;inputEl.focus();
   }catch(e){
-    statusEl.textContent='❌ Erreur : '+e.message+' — pour les modèles 7B/8B, il faut le build memory64 de wllama (voir README).';
+    statusEl.textContent='❌ Erreur : '+e.message;
     loadBtn.disabled=false;modelSelect.disabled=false;
   }
   busy=false;
@@ -158,8 +183,8 @@ async function send(){
   let full='';
   try{
     await wllama.createCompletion(buildPrompt(q), {
-      nPredict:512,
-      sampling:{ temp:0.8, top_k:40, top_p:0.95 },
+      nPredict:1024, // On augmente pour laisser de la place au code
+      sampling:{ temp:0.7, top_k:40, top_p:0.9 }, // Réglages adaptés au code
       onNewToken:(_token,piece)=>{
         full+=piece;
         bubble.textContent=full;
