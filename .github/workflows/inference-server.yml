@@ -16,6 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Corriger les permissions
+        run: sudo chown -R $(whoami) .
+
       - name: Installer les dépendances
         run: |
           sudo apt-get update -qq
@@ -24,7 +30,7 @@ jobs:
       - name: Télécharger le modèle
         run: |
           mkdir -p models
-          wget -q --show-progress "${{ github.event.inputs.model_url }}" -O models/model.gguf
+          curl -L -H "User-Agent: Mozilla/5.0" -o models/model.gguf "${{ github.event.inputs.model_url }}"
 
       - name: Compiler llama.cpp (CPU)
         run: |
