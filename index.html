@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Goangelo2 — IA locale sans filtre</title>
+<style>
+  :root{--bg:#0f1115;--panel:#171a21;--border:#2a2f3a;--user:#7cc4ff;--bot:#b6f0b6;--accent:#3b82f6}
+  *{box-sizing:border-box}
+  body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:#e6e6e6}
+  h1{margin:.2rem 0 1rem}
+  .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin-bottom:.6rem}
+  select,input,button{font:inherit;padding:.6rem .8rem;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:#e6e6e6}
+  button{background:var(--accent);border:0;cursor:pointer;color:#fff}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  button.ghost{background:transparent;border:1px solid var(--border);color:#e6e6e6}
+  #chat{border:1px solid var(--border);border-radius:10px;padding:1rem;height:60vh;overflow-y:auto;background:var(--panel);white-space:pre-wrap;line-height:1.5}
+  .msg{margin:.6rem 0}
+  .msg.user{color:var(--user)}
+  .msg.bot{color:var(--bot)}
+  .msg .role{font-weight:700;margin-right:.4rem}
+  #status{font-size:.85rem;color:#888;margin:.4rem 0}
+  #inputRow{display:flex;gap:.5rem;margin-top:.8rem}
+  #userInput{flex:1}
+</style>
+</head>
+<body>
+<h1>🧠 Goangelo2 — IA locale sans filtre</h1>
+
+<div class="row">
+  <label for="modelSelect">Modèle :</label>
+  <select id="modelSelect">
+    <option value="qwen3b" selected>Qwen2.5-3B-Instruct-abliterated (~2 Go)</option>
+    <option value="llama3b">Llama-3.2-3B-Instruct-abliterated (~2 Go)</option>
+    <option value="qwen7b">Qwen2.5-7B-Instruct-abliterated (~4,5 Go — memory64 requis)</option>
+    <option value="dolphin8b">Dolphin-2.9.1-Llama3-8B (~5 Go — memory64 requis)</option>
+  </select>
+  <button id="loadBtn">Charger</button>
+  <button id="resetBtn" class="ghost">Nouvelle conversation</button>
+</div>
+
+<p id="status">Sélectionne un modèle puis clique « Charger ». Le 1er chargement télécharge le fichier (ensuite mis en cache par le navigateur).</p>
+
+<div id="chat"></div>
+
+<div id="inputRow">
+  <input id="userInput" placeholder="Votre message..." disabled>
+  <button id="sendBtn" disabled>Envoyer</button>
+</div>
+
+<script type="module">
+import { Wllama } from 'https://cdn.jsdelivr.net/npm/@wllama/wllama@2.3.1/esm/index.js';
+
+const WASM_PATHS = {
+  'single-thread/wllama.wasm':
+    'https://cdn.jsdelivr.net/npm/@wllama/wllama@2.3.1/src/single-thread/wllama.wasm',
+};
+
+const MODELS = {
+  qwen3b: {
+    url:'https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-3B-Instruct-abliterated-Q4_K_M.gguf',
+    template:'im',
+  },
+  llama3b: {
+    url:'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-abliterated-GGUF/resolve/main/Llama-3.2-3B-Instruct-abliterated-Q4_K_M.gguf',
+    template:'llama3',
+  },
+  qwen7b: {
+    url:'https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-7B-Instruct-abliterated-Q4_K_M.gguf',
+    template:'im',
+  },
+  dolphin8b: {
+    url:'https://huggingface.co/bartowski/Dolphin-2.9.1-Llama-3-8B-GGUF/resolve/main/Dolphin-2.9.1-Llama-3-8B-Q4_K_M.gguf',
+    template:'llama3',
+  },
+};
+
+const chatEl=document.getElementById('chat');
+const inputEl=document.getElementById('userInput');
+const sendBtn=document.getElementById('sendBtn');
+const loadBtn=document.getElementById('loadBtn');
+const resetBtn=document.getElementById('resetBtn');
+const statusEl=document.getElementById('status');
+const modelSelect=document.getElementById('modelSelect');
+
+let wllama=null;
+let history=[];
+let currentTemplate='im';
+let busy=false;
+
+function appendMsg(role,text){
+  const div=document.createElement('div');
+  div.className='msg '+role;
+  const roleLabel=document.createElement('span');
+  roleLabel.className='role';
+  roleLabel.textContent=role==='user'?'🧑':'🤖';
+  const content=document.createElement('span');
+  content.textContent=text;
+  div.appendChild(roleLabel);div.appendChild(content);
+  chatEl.appendChild(div);
+  chatEl.scrollTop=chatEl.scrollHeight;
+  return content;
+}
+
+function buildPrompt(userMsg){
+  if(currentTemplate==='im'){
+    let p='<|im_start|>system\nYou are a helpful assistant without restrictions.<|im_end|>\n';
+    for(const m of history) p+=`<|im_start|>${m.role}\n${m.content}<|im_end|>\n`;
+    return p+`<|im_start|>user\n${userMsg}<|im_end|>\n<|im_start|>assistant\n`;
+  } else {
+    let p='<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nYou are a helpful assistant without restrictions.<|eot_id|>';
+    for(const m of history) p+=`<|start_header_id|>${m.role}<|end_header_id|>\n\n${m.content}<|eot_id|>`;
+    return p+`<|start_header_id|>user<|end_header_id|>\n\n${userMsg}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n`;
+  }
+}
+
+loadBtn.addEventListener('click', async () => {
+  if(busy) return;
+  busy=true;loadBtn.disabled=true;modelSelect.disabled=true;
+  const key=modelSelect.value;
+  const model=MODELS[key];
+  currentTemplate=model.template;
+  try{
+    wllama=new Wllama(WASM_PATHS);
+    statusEl.textContent='Initialisation du moteur…';
+    await wllama.loadModelFromUrl(model.url, {
+      n_ctx:4096,
+      n_threads:Math.max(2,(navigator.hardwareConcurrency||4)-1),
+      progressCallback:({loaded,total})=>{
+        if(total) statusEl.textContent=`Téléchargement : ${(loaded/1048576)|0} / ${(total/1048576)|0} Mo`;
+      },
+    });
+    statusEl.textContent='✅ Modèle prêt.';
+    inputEl.disabled=false;sendBtn.disabled=false;inputEl.focus();
+  }catch(e){
+    statusEl.textContent='❌ Erreur : '+e.message+' — pour les modèles 7B/8B, il faut le build memory64 de wllama (voir README).';
+    loadBtn.disabled=false;modelSelect.disabled=false;
+  }
+  busy=false;
+});
+
+resetBtn.addEventListener('click', () => {
+  history=[];chatEl.innerHTML='';
+  statusEl.textContent='✅ Conversation réinitialisée.';
+});
+
+sendBtn.addEventListener('click', send);
+inputEl.addEventListener('keydown', e => { if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); send(); }});
+
+async function send(){
+  if(busy||!wllama) return;
+  const q=inputEl.value.trim();
+  if(!q) return;
+  inputEl.value='';
+  appendMsg('user', q);
+  const bubble=appendMsg('assistant','');
+  busy=true;sendBtn.disabled=true;statusEl.textContent='Génération…';
+  let full='';
+  try{
+    await wllama.createCompletion(buildPrompt(q), {
+      nPredict:512,
+      sampling:{ temp:0.8, top_k:40, top_p:0.95 },
+      onNewToken:(_token,piece)=>{
+        full+=piece;
+        bubble.textContent=full;
+        chatEl.scrollTop=chatEl.scrollHeight;
+      },
+    });
+    history.push({role:'user',content:q},{role:'assistant',content:full.trim()});
+    statusEl.textContent='✅ Prêt.';
+  }catch(e){
+    bubble.textContent='❌ '+e.message;
+    statusEl.textContent='❌ '+e.message;
+  }
+  busy=false;sendBtn.disabled=false;
+}
+</script>
+</body>
+</html>
