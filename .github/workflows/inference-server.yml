@@ -1,0 +1,57 @@
+name: Lancer le serveur d'inférence IA
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_url:
+        description: 'URL du modèle GGUF (Hugging Face)'
+        required: false
+        default: 'https://huggingface.co/micymike/Qwen2.5-Coder-3B-Abliterated-GGUF/resolve/main/qwen2.5-coder-3b-abliterated-q4_k_m.gguf'
+
+permissions:
+  contents: read
+
+jobs:
+  serve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Installer les dépendances
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential cmake curl wget
+
+      - name: Télécharger le modèle
+        run: |
+          mkdir -p models
+          wget -q --show-progress "${{ github.event.inputs.model_url }}" -O models/model.gguf
+
+      - name: Compiler llama.cpp (CPU)
+        run: |
+          git clone https://github.com/ggerganov/llama.cpp.git
+          cd llama.cpp
+          cmake -B build -DLLAMA_CURL=OFF -DGGML_NATIVE=ON
+          cmake --build build --config Release -j$(nproc)
+
+      - name: Lancer le serveur et le tunnel
+        run: |
+          # 1. Démarrer le serveur en arrière-plan
+          ./llama.cpp/build/bin/llama-server -m models/model.gguf --host 0.0.0.0 --port 8080 -c 4096 -t 4 &
+          sleep 5
+
+          # 2. Télécharger cloudflared
+          wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
+          chmod +x cloudflared
+
+          # 3. Lancer le tunnel et extraire l'URL
+          ./cloudflared tunnel --url http://localhost:8080 > tunnel.log 2>&1 &
+          sleep 10
+
+          echo "========================================================"
+          echo "🔗 URL PUBLIQUE DU SERVEUR :"
+          grep -o 'https://.*\.trycloudflare\.com' tunnel.log | head -n 1
+          echo "========================================================"
+          echo "⏳ Le serveur reste actif tant que ce workflow tourne."
+
+          # 4. Garder le runner en vie
+          tail -f tunnel.log
